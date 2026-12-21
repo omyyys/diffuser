@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>diffuser — Interactive Fluid Simulation</title>        
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #101010;
+            color: #ccc;
+            font-family: monospace;
+            min-height: 100vh;
+
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+
+        canvas {
+            display: block;
+            width: min(100vw, 135vh, 1200px);
+            height: auto;
+            outline: none;
+            touch-action: none;
+        }
+
+        p {
+            margin: 12px;
+            font-size: 14px;
+            text-align: center;
+        }
+    </style>
+</head>
+
+<body>
+    <p id="status">Loading simulation...</p>
+
+    <canvas
+        id="canvas"
+        width="1200"
+        height="800"
+        tabindex="0"
+        oncontextmenu="event.preventDefault()"
+    ></canvas>
+
+    <p>Click and drag to introduce fluid.</p>
+
+    <script>
+        const canvas = document.getElementById("canvas");
+        const status = document.getElementById("status");
+
+        var Module = {
+            canvas: canvas,
+
+            onRuntimeInitialized() {
+                status.remove();
+                canvas.focus();
+            },
+
+            onAbort() {
+                document.body.insertAdjacentHTML(
+                    "afterbegin",
+                    "<p>Failed to load simulation.</p>"
+                );
+            }
+        };
+    </script>
+
+    {{{ SCRIPT }}}
+</body>
+</html>

@@ -4,6 +4,11 @@
 #include <cstdlib>
 #include <cmath>
 #include <ctime>
+#include <string>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 
 #include "../raylib/include/raylib.h"
 #include "../raylib/include/raymath.h"
@@ -15,7 +20,11 @@
 
 using namespace std;
 
+#ifdef __EMSCRIPTEN__
+constexpr int FPS = 60;
+#else
 constexpr int FPS = 240;
+#endif
 
 constexpr double DIFF_DEF = 0.0;
 constexpr double VISC_DEF = 0.0;
@@ -360,43 +369,69 @@ void main_menu_update(App_State &app_state, Texture bg_texture) {
     if (GuiButton((Rectangle){ 500, 450, 500, 80 }, "Exit")) exit(0);
 }
 
+static UI_State ui_state;
+static Help_Icons_State help_icons_state = {};
+static Fluid fluid;
+
+#ifndef __EMSCRIPTEN__
+static App_State app_state = APP_STATE_MAIN_MENU;
+static Texture2D main_menu_bg;
+#endif
+
+void update_frame() {
+#ifndef __EMSCRIPTEN__
+    normalise_window_size();
+#endif
+
+    BeginDrawing();
+    ClearBackground(BLACK);
+
+#ifdef __EMSCRIPTEN__
+    simulation_update(ui_state, help_icons_state, fluid);
+#else
+    if (app_state == APP_STATE_MAIN_MENU) {
+        main_menu_update(app_state, main_menu_bg);
+    } else {
+        simulation_update(ui_state, help_icons_state, fluid);
+    }
+#endif
+
+    EndDrawing();
+}
+
 int main() {
     srand(time(NULL));
 
-    UI_State ui_state;
     ui_state_init(ui_state);
 
-    App_State app_state = APP_STATE_MAIN_MENU;
+    fluid = Fluid(
+        ui_state.nx,
+        ui_state.diff,
+        ui_state.visc,
+        1.0 / FPS
+    );
 
-    Help_Icons_State help_icons_state = {0};
-
-    Fluid fluid(ui_state.nx, ui_state.diff, ui_state.visc, 1.0/FPS);
-
-    SetConfigFlags(FLAG_MSAA_4X_HINT); 
+    SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(WIDTH + GUI_WIDTH, HEIGHT, "Diffuser");
-    gui_set_font_size(MAIN_MENU_STD_FONT_SIZE);
-    SetTargetFPS(FPS);
     SetExitKey(KEY_NULL);
 
-    Texture2D main_menu_bg = LoadTexture("menu_bg.png");
+#ifdef __EMSCRIPTEN__
+    gui_set_font_size(STD_FONT_SIZE);
+
+    emscripten_set_main_loop(update_frame, 0, 1);
+#else
+    gui_set_font_size(MAIN_MENU_STD_FONT_SIZE);
+    SetTargetFPS(FPS);
+
+    main_menu_bg = LoadTexture("menu_bg.png");
 
     while (!WindowShouldClose()) {
-        normalise_window_size();
-
-        BeginDrawing();
-        ClearBackground(BLACK);
-
-        if (app_state == APP_STATE_MAIN_MENU) {
-            main_menu_update(app_state, main_menu_bg);
-
-        } else if (app_state == APP_STATE_SIMULATION) {
-            simulation_update(ui_state, help_icons_state, fluid);
-        }
-
-        EndDrawing();
+        update_frame();
     }
 
+    UnloadTexture(main_menu_bg);
     CloseWindow();
+#endif
 
     return 0;
 }

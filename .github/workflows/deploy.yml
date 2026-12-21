@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Deploy Diffuser
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 \
+            https://github.com/emscripten-core/emsdk.git
+
+          cd emsdk
+
+          ./emsdk install 3.1.74
+          ./emsdk activate 3.1.74
+
+      - name: Compile raylib for WebAssembly
+        run: |
+          source emsdk/emsdk_env.sh
+
+          git clone --depth 1 --branch 5.5 \
+            https://github.com/raysan5/raylib.git raylib-web
+
+          make -C raylib-web/src \
+            PLATFORM=PLATFORM_WEB \
+            -j 2
+
+      - name: Compile Diffuser
+        run: |
+          source emsdk/emsdk_env.sh
+
+          mkdir -p dist
+
+          em++ \
+            src/main.cpp \
+            src/solver.cpp \
+            raylib-web/src/libraylib.a \
+            -o dist/index.html \
+            -Iinclude \
+            -Iraylib/include \
+            -std=c++20 \
+            -O3 \
+            -DPLATFORM_WEB \
+            -sUSE_GLFW=3 \
+            -sALLOW_MEMORY_GROWTH=1 \
+            -sASSERTIONS=0 \
+            --shell-file shell.html
+
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
