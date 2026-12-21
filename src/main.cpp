@@ -412,7 +412,7 @@ int main() {
     );
 
     SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow(WIDTH + GUI_WIDTH, HEIGHT, "Diffuser");
+    InitWindow(WIDTH + GUI_WIDTH, HEIGHT, "diffuser");
     SetExitKey(KEY_NULL);
 
 #ifdef __EMSCRIPTEN__
