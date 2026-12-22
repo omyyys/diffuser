@@ -1,5 +1,7 @@
 // Header definition file for solver.cpp
 
+#pragma once
+
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -9,16 +11,18 @@
 double translate_value(double value, double cur_min, double cur_max, double res_min, double res_max);
 double constrain(double value, double range_start, double range_end);
 
+using Real = float;
+
 class ScalarField {
     public:
-    int rows, cols;
-    std::vector<std::vector<double>> elements;
+    int rows = 0, cols = 0;
+    std::vector<Real> elements;
 
     ScalarField() = default;
     ScalarField(int rows, int cols);
-    const std::vector<double>& operator[] (int index) const;
-    std::vector<double>& operator[] (int index); 
-    ScalarField operator+(ScalarField b); 
+    Real* operator[](int i) { return elements.data() + i * cols; }
+    const Real* operator[](int i) const { return elements.data() + i * cols; }
+    ScalarField operator+(const ScalarField& b);
     ScalarField operator-(const ScalarField& b);
 
     void set_bounds(double bnd_val = 0.0);
@@ -31,7 +35,7 @@ class VectorField {
 
     VectorField() = default;
     VectorField(ScalarField _x, ScalarField _y);
-    VectorField operator+(VectorField b); 
+    VectorField operator+(const VectorField& b);
     VectorField operator-(const VectorField& b);
 
     VectorField grad(double h = 1.0);
@@ -40,6 +44,10 @@ class VectorField {
 };
 
 class Fluid {
+    // Separate checkerboard colours for contiguous, independent stencil updates.
+    ScalarField work[2], rhs[2];
+    void advect_velocity();
+
     public:
 
     int nx, ny;

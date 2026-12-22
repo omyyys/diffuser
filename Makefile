@@ -32,7 +32,14 @@ build/solver-test: tests/solver.cpp src/solver.cpp $(INC_DIR)/solver.hpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -I$(INC_DIR) tests/solver.cpp src/solver.cpp -o $@ $(LDFLAGS) $(LDLIBS)
 
-clean:
-	rm -f $(BIN) build/solver-test
+benchmark: build/solver-benchmark
+	./build/solver-benchmark
 
-.PHONY: all clean test
+build/solver-benchmark: tests/benchmark.cpp src/solver.cpp $(INC_DIR)/solver.hpp Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(OPTFLAGS) -I$(INC_DIR) tests/benchmark.cpp src/solver.cpp -o $@ $(LDFLAGS) $(LDLIBS)
+
+clean:
+	rm -f $(BIN) build/solver-test build/solver-benchmark
+
+.PHONY: all clean test benchmark

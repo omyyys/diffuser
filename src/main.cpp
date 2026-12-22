@@ -42,7 +42,11 @@ constexpr int MAIN_MENU_STD_FONT_SIZE = 40;
 
 constexpr int DEFAULT_WIDTH = 800;
 constexpr int DEFAULT_HEIGHT = 800;
+#ifdef __EMSCRIPTEN__
+constexpr int GUI_WIDTH = 0; // Web controls float above the canvas.
+#else
 constexpr int GUI_WIDTH = 400;
+#endif
 
 constexpr float HUE_SHIFT_FACTOR = 0.5;
 constexpr int MAX_HUE = 360;
@@ -310,6 +314,7 @@ void handle_input(UI_State &state, Fluid &fluid) {
         fluid.add_velocity(x, y, mouse_travelled.x, mouse_travelled.y);
     }
 
+#ifndef __EMSCRIPTEN__
     if (IsKeyPressed(KEY_C)) fluid.reset();
     if (IsKeyPressed(KEY_ESCAPE)) toggle_pause(state);
 
@@ -324,6 +329,7 @@ void handle_input(UI_State &state, Fluid &fluid) {
     } else if (IsKeyPressed(KEY_LEFT)) {
         state.rendering_field = field_type_prev(state.rendering_field);
     }
+#endif
 }
 
 void simulation_update(UI_State &ui_state, Help_Icons_State &help_state, Fluid &fluid) {
@@ -340,14 +346,23 @@ void simulation_update(UI_State &ui_state, Help_Icons_State &help_state, Fluid &
         ui_state.colour = get_colour(ui_state.timesteps); 
     }
 
-    if (ui_state.random_spawn && ui_state.timesteps % ui_state.random_spawn_period == 0) {
+    if (!ui_state.paused && ui_state.random_spawn && ui_state.timesteps % ui_state.random_spawn_period == 0) {
         random_spawn(fluid, resolutions[ui_state.resolution_index].side);
     }
 
     render(ui_state, fluid);
+#ifdef __EMSCRIPTEN__
+    (void)help_state;
+    static double next_report = 0;
+    if (GetTime() >= next_report) {
+        EM_ASM({ Module['reportFPS']($0); }, GetFPS());
+        next_report = GetTime() + 0.5;
+    }
+#else
     get_ui_input(ui_state, help_state, fluid);
-    handle_input(ui_state, fluid);
     draw_info(ui_state, fluid);
+#endif
+    handle_input(ui_state, fluid);
 }
 
 void main_menu_update(App_State &app_state, Texture bg_texture) {
@@ -369,7 +384,32 @@ static UI_State ui_state;
 static Help_Icons_State help_icons_state = {};
 static Fluid fluid;
 
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+// The browser owns the controls. Only send settings across the Wasm boundary
+// on user input, and rebuild the grid only for a new resolution preset.
+extern "C" EMSCRIPTEN_KEEPALIVE void configure(int preset, int field, float viscosity,
+    float diffusion, int rgb, bool blend, bool colours, bool spawn, int period, bool paused) {
+    ui_state.visc = fluid.viscosity = viscosity;
+    ui_state.diff = fluid.diffusion = diffusion;
+    ui_state.rendering_field = FieldType(std::clamp(field, 0, int(FIELDS_COUNT) - 1));
+    ui_state.colour = GetColor((unsigned(rgb) << 8) | 255);
+    ui_state.blend = blend;
+    ui_state.colour_change = colours;
+    ui_state.random_spawn = spawn;
+    ui_state.random_spawn_period = std::clamp(period, 30, 240);
+    ui_state.paused = paused;
+    preset = std::clamp(preset, 0, int(std::size(resolutions)) - 1);
+    if (ui_state.resolution_index != preset) {
+        ui_state.resolution_index = preset;
+        initialise_grid(ui_state, fluid);
+        EM_ASM({ Module['reportGrid']($0, $1); }, fluid.nx, fluid.ny);
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void clear_fluid() {
+    fluid.reset();
+}
+#else
 static App_State app_state = APP_STATE_MAIN_MENU;
 static Texture2D main_menu_bg;
 #endif
@@ -408,17 +448,20 @@ int main() {
 
 #ifdef __EMSCRIPTEN__
     SetConfigFlags(FLAG_MSAA_4X_HINT);
+    // Capture the viewport once, in the same CSS pixels as pointer events.
+    const int width = EM_ASM_INT({ return Math.max(1, window.innerWidth); });
+    const int height = EM_ASM_INT({ return Math.max(1, window.innerHeight); });
+    InitWindow(width, height, "diffuser");
 #else
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
-#endif
     InitWindow(DEFAULT_WIDTH + GUI_WIDTH, DEFAULT_HEIGHT, "diffuser");
+#endif
     SetExitKey(KEY_NULL);
 
 #ifdef __EMSCRIPTEN__
-    gui_set_font_size(STD_FONT_SIZE);
-
     ui_state_init(ui_state);
     initialise_grid(ui_state, fluid);
+    EM_ASM({ Module['reportGrid']($0, $1); }, fluid.nx, fluid.ny);
     emscripten_set_main_loop(update_frame, 0, 1);
 #else
     gui_set_font_size(MAIN_MENU_STD_FONT_SIZE);

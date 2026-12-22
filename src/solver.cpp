@@ -1,8 +1,7 @@
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <algorithm>
+#include <cassert>
 #include <cmath>
-#include <vector>
+#include <utility>
 
 #include "../raylib/include/raylib.h"
 #include "../raylib/include/raymath.h"
@@ -10,10 +9,6 @@
 #include "../include/solver.hpp"
 
 constexpr int VELOCITY_LINE_THICKNESS = 3;
-
-inline bool double_eq(double a, double b, double eps = 1e-6) {
-    return fabs(a - b) <= eps * fmax(fabs(a), fabs(b));
-}
 
 // Clamps value to range [range_start, range_end], making sure it can never be out of that range
 inline double constrain(double value, double range_start, double range_end) {
@@ -32,55 +27,45 @@ double translate_value(double value, double cur_min, double cur_max, double res_
     return res_min + normalised_value * res_range;
 }
 
-double bilinear_interpolation(ScalarField &field, double x, double y, int cell_x, int cell_y) {
-    double weight_right_x = x - cell_x;
-    double weight_left_x = 1.0 - weight_right_x;
-    double weight_top_y = y - cell_y;
-    double weight_bottom_y = 1.0 - weight_top_y;
+struct Sample {
+    int x, y;
+    Real fx, fy;
 
-    return weight_left_x * (weight_bottom_y * field[cell_x][cell_y] + weight_top_y * field[cell_x][cell_y+1]) + 
-           weight_right_x * (weight_bottom_y * field[cell_x+1][cell_y] + weight_top_y * field[cell_x+1][cell_y+1]);
-}
+    Sample(Real px, Real py, int nx, int ny) {
+        px = std::clamp(px, Real(0.5), nx + Real(0.5));
+        py = std::clamp(py, Real(0.5), ny + Real(0.5));
+        x = std::min(int(px), nx - 2);
+        y = std::min(int(py), ny - 2);
+        fx = px - x;
+        fy = py - y;
+    }
 
-// Set transparency (alpha) of colour based on value in the range [min, max]
-Color get_colour_with_alpha(Color base, double val, double min, double max) { 
-    base.a = translate_value(val, min, max, 0, 255);
-    return base;
-}
+    Real interpolate(const ScalarField& field) const {
+        const auto* a = field[x] + y;
+        const auto* b = field[x + 1] + y;
+        return (1 - fx) * ((1 - fy) * a[0] + fy * a[1]) +
+                    fx * ((1 - fy) * b[0] + fy * b[1]);
+    }
+};
 
-Color get_colour_temp(Color color, double val, double min, double max) {
-    Vector3 complement_hsv = ColorToHSV(color);
-    complement_hsv.x = ((int) complement_hsv.x + 180) % 360;
-    Color complement = ColorFromHSV(complement_hsv.x, complement_hsv.y, complement_hsv.z); 
-
+static Color get_colour_temp(Color color, Color complement, double val, double min, double max) {
     return (Color){
         (unsigned char) translate_value(val, min, max, complement.r, color.r),
         (unsigned char) translate_value(val, min, max, complement.g, color.g),
         (unsigned char) translate_value(val, min, max, complement.b, color.b),
-        (unsigned char) translate_value(abs(val), 0, max, 0, 255), 
+        (unsigned char) translate_value(std::abs(val), 0, max, 0, 255),
     };
 }
 
-ScalarField::ScalarField(int _rows, int _cols) {
-    rows = _rows;
-    cols = _cols;
-    elements = std::vector(_rows, std::vector<double>(_cols, 0));
-}
+ScalarField::ScalarField(int rows, int cols)
+    : rows(rows), cols(cols), elements(rows * cols, 0) {}
 
-const std::vector<double>& ScalarField::operator[](int index) const {
-    return elements[index];
-}
-
-std::vector<double>& ScalarField::operator[](int index) {
-    return elements[index];
-}
-
-ScalarField ScalarField::operator+(ScalarField b) {
+ScalarField ScalarField::operator+(const ScalarField& b) {
     ScalarField result(rows, cols);
 
     for (int i = 1; i < rows - 1; i++) {
         for (int j = 1; j < cols - 1; j++) {
-            result[i][j] = elements[i][j] + b[i][j];
+            result[i][j] = (*this)[i][j] + b[i][j];
         }
     }
 
@@ -92,7 +77,7 @@ ScalarField ScalarField::operator-(const ScalarField& b) {
 
     for (int i = 1; i < rows - 1; i++) {
         for (int j = 1; j < cols - 1; j++) {
-            result[i][j] = elements[i][j] - b[i][j];
+            result[i][j] = (*this)[i][j] - b[i][j];
         }
     }
 
@@ -104,16 +89,16 @@ void ScalarField::set_bounds(double bnd_val) {
     if (rows == 0 || cols == 0) return;
 
     for (int i = 0; i < rows; i++) {
-        elements[i][0] = elements[i][cols - 1] = bnd_val;
+        (*this)[i][0] = (*this)[i][cols - 1] = bnd_val;
     }
 
     for (int j = 0; j < cols; j++) {
-        elements[0][j] = elements[rows - 1][j] = bnd_val;
+        (*this)[0][j] = (*this)[rows - 1][j] = bnd_val;
     }
 }
 
 void ScalarField::reset() {
-    for (auto& vec : elements) std::fill(vec.begin(), vec.end(), 0);
+    std::fill(elements.begin(), elements.end(), 0);
 }
 
 Fluid::Fluid(int _nx, int _ny, double _diff, double _visc, double _dt) {
@@ -124,6 +109,10 @@ Fluid::Fluid(int _nx, int _ny, double _diff, double _visc, double _dt) {
     viscosity = _visc;
     dt = _dt;
 
+    for (int colour = 0; colour < 2; ++colour) {
+        work[colour] = ScalarField(nx, (ny - 1) / 2 + 2);
+        rhs[colour] = ScalarField(nx, (ny - 1) / 2 + 2);
+    }
     density_temp = ScalarField(nx, ny);
     density = ScalarField(nx, ny);
 
@@ -138,12 +127,10 @@ Fluid::Fluid(int _nx, int _ny, double _diff, double _visc, double _dt) {
     );
 }
 
-VectorField::VectorField(ScalarField _x, ScalarField _y) {
-    x = _x;
-    y = _y;
-}
+VectorField::VectorField(ScalarField _x, ScalarField _y)
+    : x(std::move(_x)), y(std::move(_y)) {}
 
-VectorField VectorField::operator+(VectorField b) {
+VectorField VectorField::operator+(const VectorField& b) {
     return VectorField(x + b.x, y + b.y);
 }
 
@@ -198,59 +185,142 @@ ScalarField VectorField::curl(double h) {
     return result;
 }
 
-// Use the Gauss-Seidel method to solve a linear system of equations, whose coefficients are in the scalar fields x and x0.
+// Packed index k starts at 1. Adjacent cells along y share k, with the odd
+// cell first. Which colour owns that odd cell alternates with x.
+static void pack(const ScalarField& field, ScalarField (&packed)[2]) {
+    for (int i = 1; i < field.rows - 1; ++i) {
+        auto* odd = packed[(i + 1) & 1][i];
+        auto* even = packed[i & 1][i];
+        const int pairs = (field.cols - 2) / 2;
+        for (int k = 1; k <= pairs; ++k) {
+            odd[k] = field[i][2*k - 1];
+            even[k] = field[i][2*k];
+        }
+        if (field.cols & 1) odd[pairs + 1] = field[i][field.cols - 2];
+    }
+}
+
+static void unpack(ScalarField& field, const ScalarField (&packed)[2]) {
+    for (int i = 1; i < field.rows - 1; ++i) {
+        const auto* odd = packed[(i + 1) & 1][i];
+        const auto* even = packed[i & 1][i];
+        const int pairs = (field.cols - 2) / 2;
+        for (int k = 1; k <= pairs; ++k) {
+            field[i][2*k - 1] = odd[k];
+            field[i][2*k] = even[k];
+        }
+        if (field.cols & 1) field[i][field.cols - 2] = odd[pairs + 1];
+    }
+    field.set_bounds();
+}
+
+template<bool check>
+static Real sweep(ScalarField& out, const ScalarField& other, const ScalarField& source,
+                  int colour, int ny, Real a, Real inverse) {
+    Real max_change = 0;
+    for (int i = 1; i < out.rows - 1; ++i) {
+        const bool odd = (i & 1) != colour;
+        const int count = (ny - 2 + odd) / 2;
+        const auto* left = other[i - 1];
+        const auto* right = other[i + 1];
+        const auto* same = other[i];
+        const auto* shifted = same + (odd ? -1 : 1);
+        const auto* b = source[i];
+        auto* row = out[i];
+        for (int k = 1; k <= count; ++k) {
+            const Real next = (b[k] + a * (left[k] + right[k] + same[k] + shifted[k])) * inverse;
+            if constexpr (check) max_change = std::max(max_change, std::abs(next - row[k]));
+            row[k] = next;
+        }
+    }
+    return max_change;
+}
+
 void Fluid::gauss_seidel_solve(ScalarField &x, ScalarField &x0, double field_coefficient, int iter) {
-    // At zero diffusion every sweep simply copies the input interior.
-    if (field_coefficient == 0.0 && iter > 0) {
+    assert(x.rows == nx && x.cols == ny && x0.rows == nx && x0.cols == ny);
+    if (iter <= 0) return;
+    const Real a = field_coefficient;
+    if (a == 0) {
         x = x0;
         x.set_bounds();
         return;
     }
 
-    for (int k = 0; k < iter; k++) {
-        for (int i = 1; i < x.rows - 1; i++) {
-            for (int j = 1; j < x.cols - 1; j++) {
-                x[i][j] =  (x0[i][j] + field_coefficient *
-                               (x[i+1][j] + x[i-1][j] +
-                                x[i][j+1] + x[i][j-1] )) * 1.0/(4*field_coefficient + 1);
-            }
-        }
-
-        x.set_bounds();
+    // Only interiors are packed or written. Padding and boundary cells stay zero.
+    pack(x0, rhs);
+    pack(x, work);
+    const Real inverse = 1 / (4 * a + 1);
+    // Strong diffusion and pressure typically need the entire sweep budget.
+    // Only measure convergence when the iteration contracts quickly.
+    const bool adaptive = a < 1;
+    Real peak = 0;
+    if (adaptive) {
+        for (Real v : x0.elements) peak = std::max(peak, std::abs(v));
     }
+    const Real tolerance = peak * Real(1e-6);
+    for (int k = 1; k <= iter; ++k) {
+        sweep<false>(work[0], work[1], rhs[0], 0, ny, a, inverse);
+        if (adaptive && k % 4 == 0 && k < iter) {
+            const Real change = sweep<true>(work[1], work[0], rhs[1], 1, ny, a, inverse);
+            if (change <= tolerance) break;
+        } else {
+            sweep<false>(work[1], work[0], rhs[1], 1, ny, a, inverse);
+        }
+    }
+    unpack(x, work);
 }
 
 void Fluid::advect(ScalarField &field, ScalarField &field_prev, ScalarField &vel_x, ScalarField &vel_y) {
-    int cell_x, cell_y;
-    double displacement = dt * (resolution - 2);
-    double x, y;
-
-    for (int i = 1; i < nx - 1; i++) { 
-        for (int j = 1; j < ny - 1; j++) {
-            x = constrain(i - displacement * vel_x[i][j], 0.5, nx + 0.5);
-            cell_x = constrain(floorf(x), 0, nx-2);
-
-            y = constrain(j - displacement * vel_y[i][j], 0.5, ny + 0.5);
-            cell_y = constrain(floorf(y), 0, ny-2);
-                
-            field[i][j] = bilinear_interpolation(field_prev, x, y, cell_x, cell_y);
+    const Real displacement = dt * (resolution - 2);
+    for (int i = 1; i < nx - 1; ++i) {
+        for (int j = 1; j < ny - 1; ++j) {
+            Sample sample(i - displacement * vel_x[i][j], j - displacement * vel_y[i][j], nx, ny);
+            field[i][j] = sample.interpolate(field_prev);
         }
     }
-
     field.set_bounds();
 }
 
-void Fluid::project_velocity() {
-    velocity.x.reset();
-    velocity.y = velocity_prev.div(resolution);
-
+void Fluid::advect_velocity() {
+    const Real displacement = dt * (resolution - 2);
+    for (int i = 1; i < nx - 1; ++i) {
+        for (int j = 1; j < ny - 1; ++j) {
+            Sample sample(i - displacement * velocity_prev.x[i][j],
+                          j - displacement * velocity_prev.y[i][j], nx, ny);
+            velocity.x[i][j] = sample.interpolate(velocity_prev.x);
+            velocity.y[i][j] = sample.interpolate(velocity_prev.y);
+        }
+    }
+    velocity.x.set_bounds();
     velocity.y.set_bounds();
+}
 
-    gauss_seidel_solve(velocity.x, velocity.y, 1);
-    velocity_prev = velocity_prev - velocity.grad(resolution);
+void Fluid::project_velocity() {
+    // The advection output buffers are available as scratch until the projection ends.
+    auto& pressure = velocity.x;
+    auto& divergence = velocity.y;
+    auto& u = velocity_prev.x;
+    auto& v = velocity_prev.y;
+    pressure.reset();
+    const Real scale = -0.5 / resolution;
+    for (int i = 1; i < nx - 1; ++i) {
+        for (int j = 1; j < ny - 1; ++j) {
+            divergence[i][j] = scale * (u[i+1][j] - u[i-1][j] + v[i][j+1] - v[i][j-1]);
+        }
+    }
+    divergence.set_bounds();
+    // Retain the original damped pressure equation (5p - sum(neighbours) = divergence).
+    gauss_seidel_solve(pressure, divergence, 1);
 
-    velocity_prev.x.set_bounds();
-    velocity_prev.y.set_bounds();
+    const Real gradient = 0.5 * resolution;
+    for (int i = 1; i < nx - 1; ++i) {
+        for (int j = 1; j < ny - 1; ++j) {
+            u[i][j] -= gradient * (pressure[i+1][j] - pressure[i-1][j]);
+            v[i][j] -= gradient * (pressure[i][j+1] - pressure[i][j-1]);
+        }
+    }
+    u.set_bounds();
+    v.set_bounds();
 }
 
 void Fluid::diffuse_velocity() {
@@ -268,32 +338,28 @@ void Fluid::diffuse_density() {
 void Fluid::step() {
     diffuse_velocity();
     project_velocity();
-
-    advect(velocity.x, velocity_prev.x, velocity_prev.x, velocity_prev.y);
-    advect(velocity.y, velocity_prev.y, velocity_prev.x, velocity_prev.y);
+    advect_velocity();
 
     diffuse_density();
-
     advect(density, density_temp, velocity.x, velocity.y);
 }
 
 void Fluid::add_density(int x, int y, double amt) {
-    density[constrain(x, 0, nx-1)][constrain(y, 0, ny-1)] += amt;
+    density[std::clamp(x, 0, nx-1)][std::clamp(y, 0, ny-1)] += amt;
 }
 
 void Fluid::add_velocity(int x, int y, double amt_x, double amt_y) {    
-    velocity.x[constrain(x, 0, nx-1)][constrain(y, 0, ny-1)] += amt_x;
-    velocity.y[constrain(x, 0, nx-1)][constrain(y, 0, ny-1)] += amt_y;
+    velocity.x[std::clamp(x, 0, nx-1)][std::clamp(y, 0, ny-1)] += amt_x;
+    velocity.y[std::clamp(x, 0, nx-1)][std::clamp(y, 0, ny-1)] += amt_y;
 }
 
 void Fluid::render_density(float scale, Color colour, float particle_size) {
     for (int i = 1; i < nx - 1; i++) {
         for (int j = 1; j < ny - 1; j++) {
-            double dens = density[i][j];
-            if (double_eq(dens, 0.0)) continue;
-            
-            DrawRectangleRec({i*scale, j*scale, particle_size*scale, particle_size*scale},
-                    get_colour_with_alpha(colour, dens, 0, 1)); 
+            const Real dens = density[i][j];
+            if (dens < 1.f/255) continue;
+            colour.a = static_cast<unsigned char>(std::min(dens, Real(1)) * 255);
+            DrawRectangleRec({i*scale, j*scale, particle_size*scale, particle_size*scale}, colour);
         }
     }
 }
@@ -306,32 +372,29 @@ void Fluid::render_velocity(float scale, Color colour, float line_length) {
             Vector2 cell_velocity_normal = Vector2Normalize(cell_velocity) * line_length;
 
             if (cell_velocity_normal == Vector2Zero()) DrawPixelV(position, colour);
-            DrawLineEx(position, cell_velocity_normal + position, VELOCITY_LINE_THICKNESS, colour);
+            else DrawLineEx(position, cell_velocity_normal + position, VELOCITY_LINE_THICKNESS, colour);
         }
     }
 }
 
 void Fluid::render_vorticity(float scale, Color colour, float particle_size) {
-    ScalarField vorticity = velocity.curl();
-    vorticity.set_bounds();
-
+    const double colour_rng = viscosity == 0 ? 0.02 : 0.05;
+    const Vector3 hsv = ColorToHSV(colour);
+    const Color complement = ColorFromHSV((int(hsv.x) + 180) % 360, hsv.y, hsv.z);
     for (int i = 2; i < nx - 2; i++) {
         for (int j = 2; j < ny - 2; j++) {
-            double vort = vorticity[i][j];
-            if (double_eq(vort, 0.0)) continue;
-
-            double colour_rng = viscosity == 0 ? 0.02 : 0.05;
+            const Real vort = 0.5f * (velocity.y[i+1][j] - velocity.y[i-1][j] -
+                                      (velocity.x[i][j+1] - velocity.x[i][j-1]));
+            if (std::abs(vort) < colour_rng / 255) continue;
             DrawRectangleRec({i*scale, j*scale, (particle_size/4)*scale, (particle_size/4)*scale},
-                    get_colour_temp(colour, vort, -colour_rng, colour_rng));
+                    get_colour_temp(colour, complement, vort, -colour_rng, colour_rng));
         }
     }
 }
 
 void Fluid::fade_density(double fade) {
-    for (int i = 0; i < nx; i++) {
-        for (int j = 0; j < ny; j++) {
-            density[i][j] = constrain(density[i][j] - fade, 0, 1);
-        }
+    for (Real& value : density.elements) {
+        value = std::clamp(value - Real(fade), Real(0), Real(1));
     }
 }
 

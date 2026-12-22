@@ -65,6 +65,7 @@ jobs:
             -Iraylib/include \
             -std=c++20 \
             -O3 \
+            -msimd128 \
             -DPLATFORM_WEB \
             -sUSE_GLFW=3 \
             -sALLOW_MEMORY_GROWTH=1 \
