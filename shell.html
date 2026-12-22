@@ -29,6 +29,24 @@
             justify-content: center;
         }
 
+        .github-link {
+            position: fixed;
+            top: 8px;
+            right: 8px;
+            padding: 8px;
+            background: #101010cc;
+            border-radius: 4px;
+            color: inherit;
+            font-size: 14px;
+            text-decoration: none;
+        }
+
+        .github-link:hover,
+        .github-link:focus-visible {
+            color: #fff;
+            text-decoration: underline;
+        }
+
         canvas {
             display: block;
             width: min(100vw, 135vh, 1200px);
@@ -46,6 +64,10 @@
 </head>
 
 <body>
+    <a class="github-link" href="https://github.com/omyyys/diffuser" target="_blank" rel="noopener">
+        GitHub <span aria-hidden="true">↗</span>
+    </a>
+
     <p id="status">Loading simulation...</p>
 
     <canvas
