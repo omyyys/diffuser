@@ -1,5 +1,6 @@
 // Uses Raylib 5.5, Raygui 3.0, and C++17
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -39,8 +40,8 @@ constexpr int HELP_ICON_FONT_SIZE = 15;
 constexpr int MAIN_MENU_TITLE_SIZE = 100;
 constexpr int MAIN_MENU_STD_FONT_SIZE = 40;
 
-constexpr int WIDTH = 800;
-constexpr int HEIGHT = 800;
+constexpr int DEFAULT_WIDTH = 800;
+constexpr int DEFAULT_HEIGHT = 800;
 constexpr int GUI_WIDTH = 400;
 
 constexpr float HUE_SHIFT_FACTOR = 0.5;
@@ -52,26 +53,14 @@ constexpr float RANDOM_SPAWN_INTENSITY = 100.0;
 
 constexpr Color COLOUR_DEF = {.r = 65, .g = 70, .b = 186, .a = 255};
 
-constexpr int resolutions[] = { 80, 100, 160, 200 };
+struct Resolution {
+    int side;
+    const char* name;
+};
 
-int resolution_next_index(int current) {
-    return (current + 1) % (sizeof(resolutions) / sizeof(int));
-}
-
-std::string resolution_to_description(int resolution) {
-    switch (resolution) {
-        case 80:
-            return "very low";
-        case 100:
-            return "low";
-        case 160:
-            return "medium";
-        case 200:
-            return "high";
-        default:
-            return "unknown resolution";
-    }
-}
+constexpr Resolution resolutions[] = {
+    {80, "very low"}, {100, "low"}, {160, "medium"}, {200, "high"}
+};
 
 typedef enum {
     DENSITY = 0,
@@ -91,8 +80,8 @@ FieldType field_type_prev(FieldType current) {
 
 typedef struct {
     int resolution_index; 
-    int nx;
-    int scale;
+    int width, height;
+    float scale;
     float visc;
     float diff;
     Color colour;
@@ -125,9 +114,9 @@ typedef struct {
 } Help_Icons_State;
 
 void ui_state_init(UI_State& state) {
-    state.resolution_index = 2; 
-    state.nx = resolutions[state.resolution_index];
-    state.scale = WIDTH / state.nx; 
+    state.resolution_index = 2;
+    state.width = GetScreenWidth() - GUI_WIDTH;
+    state.height = GetScreenHeight();
     state.visc = VISC_DEF;
     state.diff = DIFF_DEF;
     state.colour = COLOUR_DEF;
@@ -144,6 +133,15 @@ void ui_state_init(UI_State& state) {
     state.timesteps = 0;
 }
 
+void initialise_grid(UI_State& state, Fluid& fluid) {
+    const int side = resolutions[state.resolution_index].side;
+    const double cell_size = sqrt(double(state.width) * state.height) / side;
+    const int nx = std::max(6, int(round(state.width / cell_size)));
+    const int ny = std::max(6, int(round(state.height / cell_size)));
+    state.scale = std::min(float(state.width) / nx, float(state.height) / ny);
+    fluid = Fluid(nx, ny, state.diff, state.visc, 1.0 / FPS);
+}
+
 void toggle_pause(UI_State &state) {
     state.paused = !state.paused;
 }
@@ -155,7 +153,7 @@ double rand_double(double start, double end) {
 void random_spawn(Fluid &fluid, int no_of_spawns) {
     for (int i = 0; i < no_of_spawns; i++) {
         int index_x = GetRandomValue(3, fluid.nx - 3); 
-        int index_y = GetRandomValue(3, fluid.nx - 3); 
+        int index_y = GetRandomValue(3, fluid.ny - 3);
 
         fluid.add_density(index_x, index_y, rand_double(-RANDOM_SPAWN_INTENSITY, RANDOM_SPAWN_INTENSITY));
         fluid.add_velocity(index_x, index_y, rand_double(-RANDOM_SPAWN_INTENSITY, RANDOM_SPAWN_INTENSITY), 
@@ -171,17 +169,6 @@ Color get_colour(int timesteps) {
     );
 }
 
-void normalise_window_size() {
-    if (GetScreenWidth() != (WIDTH + GUI_WIDTH) || GetScreenHeight() != HEIGHT) {
-        SetWindowSize(WIDTH + GUI_WIDTH, HEIGHT);
-    }
-}
-
-bool mouse_is_in_window(Vector2 mouse_pos, int scale) {
-    return (mouse_pos.x >= 0 && mouse_pos.x <= WIDTH - scale &&
-            mouse_pos.y >= 0 && mouse_pos.y <= HEIGHT - scale);
-}
-
 void gui_set_font_size(int size) {
     GuiSetStyle(DEFAULT, TEXT_SIZE, size);
 }
@@ -191,6 +178,7 @@ void render(UI_State &state, Fluid &fluid) {
         state.rendering_field = (FieldType) (FIELDS_COUNT-1);
     }
 
+    BeginScissorMode(0, 0, state.width, state.height);
     if (state.blend) BeginBlendMode(BLEND_ADDITIVE);
 
     if (state.rendering_field == DENSITY) { 
@@ -204,6 +192,7 @@ void render(UI_State &state, Fluid &fluid) {
     }
 
     if (state.blend) EndBlendMode();
+    EndScissorMode();
 }
 
 void show_help_message(Help_Icons_State &help_state) {
@@ -225,7 +214,7 @@ void show_help_message(Help_Icons_State &help_state) {
         return;
     }
     
-    int result = GuiMessageBox((Rectangle){ 100, 250, 600, 300 }, "Help", message.c_str(), "OK");
+    int result = GuiMessageBox((Rectangle){ (GetScreenWidth() - 600) / 2.f, (GetScreenHeight() - 300) / 2.f, 600, 300 }, "Help", message.c_str(), "OK");
     if (result != -1) help_state = {0};
 }
 
@@ -239,43 +228,48 @@ void draw_help_icon(float x_pos, float y_pos, float size, Help_Icons_State &help
 }
 
 void get_ui_input(UI_State &state, Help_Icons_State &help_state, Fluid &fluid) {
-    DrawText("Viscosity", 920, 50, STD_FONT_SIZE, WHITE);
-    GuiSlider((Rectangle) { 920, 80, 200, 25 }, "0", "0.1", &state.visc, 0.0, 0.1);
-    draw_help_icon(1020, 50, STD_FONT_SIZE, help_state, help_state.viscosity_help);
+    const float left = state.width + 120;
+    const auto y = [&state](float pos) { return pos * state.height / DEFAULT_HEIGHT; };
+    DrawText("Viscosity", left, y(50), STD_FONT_SIZE, WHITE);
+    GuiSlider((Rectangle) { left, y(80), 200, 25 }, "0", "0.1", &state.visc, 0.0, 0.1);
+    draw_help_icon(left + 100, y(50), STD_FONT_SIZE, help_state, help_state.viscosity_help);
     fluid.viscosity = state.visc;
 
-    DrawText("Diffusion", 920, 140, STD_FONT_SIZE, WHITE);
-    GuiSlider((Rectangle) { 920, 170, 200, 25 }, "0", "0.01", &state.diff, 0.0, 0.01);
-    draw_help_icon(1020, 140, STD_FONT_SIZE, help_state, help_state.diffusion_help);
+    DrawText("Diffusion", left, y(140), STD_FONT_SIZE, WHITE);
+    GuiSlider((Rectangle) { left, y(170), 200, 25 }, "0", "0.01", &state.diff, 0.0, 0.01);
+    draw_help_icon(left + 100, y(140), STD_FONT_SIZE, help_state, help_state.diffusion_help);
     fluid.diffusion = state.diff;
 
-    DrawText("Colour", 920, 250, STD_FONT_SIZE, WHITE);
-    GuiColorPicker((Rectangle) { 920, 280, 200, 200 }, NULL, &state.colour);
+    DrawText("Colour", left, y(250), STD_FONT_SIZE, WHITE);
+    GuiColorPicker((Rectangle) { left, y(280), 200, y(200) }, NULL, &state.colour);
 
-    DrawText("Blending", 920, 550, STD_FONT_SIZE, WHITE);
-    GuiCheckBox((Rectangle) { 1120, 550, 20, 20 }, NULL, &state.blend);
-    draw_help_icon(1015, 550, STD_FONT_SIZE, help_state, help_state.blending_help);
+    DrawText("Blending", left, y(550), STD_FONT_SIZE, WHITE);
+    GuiCheckBox((Rectangle) { left + 200, y(550), 20, 20 }, NULL, &state.blend);
+    draw_help_icon(left + 95, y(550), STD_FONT_SIZE, help_state, help_state.blending_help);
 
-    DrawText("Auto Colours", 920, 600, STD_FONT_SIZE, WHITE);
-    GuiCheckBox((Rectangle) { 1120, 600, 20, 20 }, NULL, &state.colour_change);
+    DrawText("Auto Colours", left, y(600), STD_FONT_SIZE, WHITE);
+    GuiCheckBox((Rectangle) { left + 200, y(600), 20, 20 }, NULL, &state.colour_change);
 
-    DrawText("Auto Spawn", 920, 650, STD_FONT_SIZE, WHITE);
-    GuiCheckBox((Rectangle) { 1120, 650, 20, 20 }, NULL, &state.random_spawn);
+    DrawText("Auto Spawn", left, y(650), STD_FONT_SIZE, WHITE);
+    GuiCheckBox((Rectangle) { left + 200, y(650), 20, 20 }, NULL, &state.random_spawn);
 
     if (state.random_spawn) {
         float random_spawn_period_float = state.random_spawn_period;
-        DrawText("Spawn Interval", 920, 700, STD_FONT_SIZE, WHITE);
-        GuiSlider((Rectangle) { 920, 730, 200, 25 }, "30", "240", &random_spawn_period_float, 30, 240);
+        DrawText("Spawn Interval", left, y(700), STD_FONT_SIZE, WHITE);
+        GuiSlider((Rectangle) { left, y(730), 200, 25 }, "30", "240", &random_spawn_period_float, 30, 240);
 
-        draw_help_icon(1085, 700, STD_FONT_SIZE, help_state, help_state.spawn_interval_help);
+        draw_help_icon(left + 165, y(700), STD_FONT_SIZE, help_state, help_state.spawn_interval_help);
         state.random_spawn_period = random_spawn_period_float;
     }
 
     show_help_message(help_state);
 }
 
-void draw_info(UI_State state) {
-    DrawText(TextFormat("grid resolution: %s", resolution_to_description(state.nx).c_str()), 20, 20, STD_FONT_SIZE, WHITE);
+void draw_info(const UI_State& state, const Fluid& fluid) {
+    const bool narrow = state.width < 620;
+    const char* format = narrow ? "%s (%d x %d)" : "grid resolution: %s (%d x %d)";
+    DrawText(TextFormat(format, resolutions[state.resolution_index].name, fluid.nx, fluid.ny),
+             20, 20, STD_FONT_SIZE, WHITE);
 
     switch (state.rendering_field) {
         case DENSITY:
@@ -296,33 +290,32 @@ void draw_info(UI_State state) {
 
     if (state.paused) DrawText("paused", 20, 80, STD_FONT_SIZE, WHITE);
         
-    DrawText("arrow keys to switch field", 20, GetScreenHeight() - 80, STD_FONT_SIZE, WHITE);
-    DrawText("c to clear screen", 20, GetScreenHeight() - 50, STD_FONT_SIZE, WHITE);
-    DrawText("r to change grid resolution", 320, GetScreenHeight() - 80, STD_FONT_SIZE, WHITE);
-    DrawText("esc to toggle pause", 320, GetScreenHeight() - 50, STD_FONT_SIZE, WHITE);
+    const int first_row = state.height - (narrow ? 140 : 80);
+    const int second_column = narrow ? 20 : 320;
+    DrawText("arrow keys to switch field", 20, first_row, STD_FONT_SIZE, WHITE);
+    DrawText("c to clear screen", 20, first_row + 30, STD_FONT_SIZE, WHITE);
+    DrawText("r to change grid resolution", second_column, state.height - 80, STD_FONT_SIZE, WHITE);
+    DrawText("esc to toggle pause", second_column, state.height - 50, STD_FONT_SIZE, WHITE);
 
     DrawFPS(GetScreenWidth() - 100, 10);
 }
 
 void handle_input(UI_State &state, Fluid &fluid) {
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && mouse_is_in_window(state.mouse, state.scale)) { 
+    const int x = int(state.mouse.x / state.scale);
+    const int y = int(state.mouse.y / state.scale);
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && x > 0 && x < fluid.nx - 1 &&
+        y > 0 && y < fluid.ny - 1) {
         Vector2 mouse_travelled = state.mouse - state.mouse_prev;
-
-        fluid.add_density(state.mouse.x / state.scale, 
-                            state.mouse.y / state.scale, Vector2Length(mouse_travelled));
-
-        fluid.add_velocity(state.mouse.x / state.scale, 
-                            state.mouse.y / state.scale, mouse_travelled.x, mouse_travelled.y); 
+        fluid.add_density(x, y, Vector2Length(mouse_travelled));
+        fluid.add_velocity(x, y, mouse_travelled.x, mouse_travelled.y);
     }
 
     if (IsKeyPressed(KEY_C)) fluid.reset();
     if (IsKeyPressed(KEY_ESCAPE)) toggle_pause(state);
 
     if (IsKeyPressed(KEY_R)) {
-        state.resolution_index = resolution_next_index(state.resolution_index);
-        state.nx = resolutions[state.resolution_index];
-        state.scale = WIDTH / state.nx;
-        fluid = Fluid(state.nx, state.diff, state.visc, 1.0/FPS);
+        state.resolution_index = (state.resolution_index + 1) % std::size(resolutions);
+        initialise_grid(state, fluid);
     }
 
     if (IsKeyPressed(KEY_RIGHT)) { // Switch field type
@@ -348,25 +341,28 @@ void simulation_update(UI_State &ui_state, Help_Icons_State &help_state, Fluid &
     }
 
     if (ui_state.random_spawn && ui_state.timesteps % ui_state.random_spawn_period == 0) {
-        random_spawn(fluid, ui_state.nx);
+        random_spawn(fluid, resolutions[ui_state.resolution_index].side);
     }
 
     render(ui_state, fluid);
     get_ui_input(ui_state, help_state, fluid);
     handle_input(ui_state, fluid);
-    draw_info(ui_state);
+    draw_info(ui_state, fluid);
 }
 
 void main_menu_update(App_State &app_state, Texture bg_texture) {
-    DrawTexture(bg_texture, GetScreenWidth() - bg_texture.width, GetScreenHeight() - bg_texture.height, WHITE);
-    DrawText("diffuser", 100, 100, MAIN_MENU_TITLE_SIZE, WHITE);
+    const float width = GetScreenWidth();
+    const float height = GetScreenHeight();
+    const float zoom = std::max(width / bg_texture.width, height / bg_texture.height);
+    DrawTextureEx(bg_texture, {width - bg_texture.width * zoom, height - bg_texture.height * zoom}, 0, zoom, WHITE);
+    DrawText("diffuser", 100, std::min(100.f, height / 2 - 220), MAIN_MENU_TITLE_SIZE, WHITE);
 
-    if (GuiButton((Rectangle){ 500, 300, 500, 100 }, "Start")) {
+    if (GuiButton((Rectangle){ width / 2 - 250, height / 2 - 100, 500, 100 }, "Start")) {
         gui_set_font_size(STD_FONT_SIZE);
         app_state = APP_STATE_SIMULATION;
     }
 
-    if (GuiButton((Rectangle){ 500, 450, 500, 80 }, "Exit")) exit(0);
+    if (GuiButton((Rectangle){ width / 2 - 250, height / 2 + 50, 500, 80 }, "Exit")) exit(0);
 }
 
 static UI_State ui_state;
@@ -380,7 +376,10 @@ static Texture2D main_menu_bg;
 
 void update_frame() {
 #ifndef __EMSCRIPTEN__
-    normalise_window_size();
+    if (app_state == APP_STATE_SIMULATION &&
+        (GetScreenWidth() != ui_state.width + GUI_WIDTH || GetScreenHeight() != ui_state.height)) {
+        SetWindowSize(ui_state.width + GUI_WIDTH, ui_state.height);
+    }
 #endif
 
     BeginDrawing();
@@ -391,6 +390,11 @@ void update_frame() {
 #else
     if (app_state == APP_STATE_MAIN_MENU) {
         main_menu_update(app_state, main_menu_bg);
+        if (app_state == APP_STATE_SIMULATION) {
+            // The window manager has applied the work area by the time Start is pressed.
+            ui_state_init(ui_state);
+            initialise_grid(ui_state, fluid);
+        }
     } else {
         simulation_update(ui_state, help_icons_state, fluid);
     }
@@ -402,25 +406,24 @@ void update_frame() {
 int main() {
     srand(time(NULL));
 
-    ui_state_init(ui_state);
-
-    fluid = Fluid(
-        ui_state.nx,
-        ui_state.diff,
-        ui_state.visc,
-        1.0 / FPS
-    );
-
+#ifdef __EMSCRIPTEN__
     SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow(WIDTH + GUI_WIDTH, HEIGHT, "diffuser");
+#else
+    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
+#endif
+    InitWindow(DEFAULT_WIDTH + GUI_WIDTH, DEFAULT_HEIGHT, "diffuser");
     SetExitKey(KEY_NULL);
 
 #ifdef __EMSCRIPTEN__
     gui_set_font_size(STD_FONT_SIZE);
 
+    ui_state_init(ui_state);
+    initialise_grid(ui_state, fluid);
     emscripten_set_main_loop(update_frame, 0, 1);
 #else
     gui_set_font_size(MAIN_MENU_STD_FONT_SIZE);
+    SetWindowMinSize(GUI_WIDTH + 320, 480);
+    MaximizeWindow();
     SetTargetFPS(FPS);
 
     main_menu_bg = LoadTexture("menu_bg.png");

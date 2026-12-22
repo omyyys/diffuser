@@ -16,10 +16,10 @@ class ScalarField {
 
     ScalarField() = default;
     ScalarField(int rows, int cols);
-    std::vector<double> operator[] (int index) const; 
+    const std::vector<double>& operator[] (int index) const;
     std::vector<double>& operator[] (int index); 
     ScalarField operator+(ScalarField b); 
-    ScalarField operator-(ScalarField b);
+    ScalarField operator-(const ScalarField& b);
 
     void set_bounds(double bnd_val = 0.0);
     void reset();
@@ -32,7 +32,7 @@ class VectorField {
     VectorField() = default;
     VectorField(ScalarField _x, ScalarField _y);
     VectorField operator+(VectorField b); 
-    VectorField operator-(VectorField b);
+    VectorField operator-(const VectorField& b);
 
     VectorField grad(double h = 1.0);
     ScalarField curl(double h = 1.0);
@@ -42,7 +42,9 @@ class VectorField {
 class Fluid {
     public:
 
-    int nx;
+    int nx, ny;
+    // Equivalent square resolution gives both axes the same spatial scale.
+    double resolution;
     double dt;
     double diffusion;
     double viscosity;
@@ -54,7 +56,7 @@ class Fluid {
     VectorField velocity_prev;
 
     Fluid() = default;
-    Fluid(int _nx, double _diff, double _visc, double _dt);
+    Fluid(int _nx, int _ny, double _diff, double _visc, double _dt);
 
     void add_density(int x, int y, double amt); 
     void add_velocity(int x, int y, double amt_x, double amt_y);
@@ -65,9 +67,9 @@ class Fluid {
     void diffuse_velocity();
     void diffuse_density();
     void step(); 
-    void render_density(int scale, Color colour, float particle_size);
-    void render_velocity(int scale, Color colour, float line_length);
-    void render_vorticity(int scale, Color colour, float particle_size);
+    void render_density(float scale, Color colour, float particle_size);
+    void render_velocity(float scale, Color colour, float line_length);
+    void render_vorticity(float scale, Color colour, float particle_size);
     void fade_density(double fade);
     void reset();
 };

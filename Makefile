@@ -21,11 +21,18 @@ SRCS := $(wildcard $(SRC_DIR)/*.cpp)
 
 all: $(BIN)
 
-$(BIN): $(SRCS)
+$(BIN): $(SRCS) $(INC_DIR)/solver.hpp
 	@mkdir -p $(dir $(BIN))
-	$(CXX) $(CXXFLAGS) $(OPTFLAGS) -I$(INC_DIR) $^ -o $@ $(LDFLAGS) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(OPTFLAGS) -I$(INC_DIR) $(SRCS) -o $@ $(LDFLAGS) $(LDLIBS)
+
+test: build/solver-test
+	./build/solver-test
+
+build/solver-test: tests/solver.cpp src/solver.cpp $(INC_DIR)/solver.hpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -I$(INC_DIR) tests/solver.cpp src/solver.cpp -o $@ $(LDFLAGS) $(LDLIBS)
 
 clean:
-	rm -rf $(BIN)
+	rm -f $(BIN) build/solver-test
 
-.PHONY: all clean
+.PHONY: all clean test
